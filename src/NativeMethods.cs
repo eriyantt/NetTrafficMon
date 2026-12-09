@@ -80,6 +80,9 @@ namespace NetTrafficMon
         public static extern bool DeleteObject(IntPtr hObject);
 
         [DllImport("gdi32.dll")]
+        public static extern uint GetPixel(IntPtr hdc, int nXPos, int nYPos);
+
+        [DllImport("gdi32.dll")]
         public static extern IntPtr CreateDIBSection(
             IntPtr hdc,
             ref BITMAPINFO pbmi,

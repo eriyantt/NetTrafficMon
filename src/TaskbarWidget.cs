@@ -6,6 +6,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace NetTrafficMon
 {
@@ -375,18 +376,24 @@ namespace NetTrafficMon
                     }
 
                     int alphaByte = (int)(Math.Max(0.2, Math.Min(1.0, _settings.Opacity)) * 255);
-                    Color upColor = FormatHelper.ColorFromHex(_settings.UploadColor, Color.FromArgb(255, 112, 67));
-                    Color downColor = FormatHelper.ColorFromHex(_settings.DownloadColor, Color.FromArgb(0, 230, 118));
-                    Color textColor = FormatHelper.ColorFromHex(_settings.TextColor, Color.White);
+                    Color rawUpColor = FormatHelper.ColorFromHex(_settings.UploadColor, Color.FromArgb(255, 112, 67));
+                    Color rawDownColor = FormatHelper.ColorFromHex(_settings.DownloadColor, Color.FromArgb(0, 230, 118));
+                    Color rawTextColor = FormatHelper.ColorFromHex(_settings.TextColor, Color.White);
 
-                    // Theme background rendering
-                    if (_settings.Theme == AppTheme.Transparent)
+                    Rectangle tbRect = GetTaskbarRectangle();
+                    bool isTransparent = (_settings.Theme == AppTheme.Transparent);
+                    bool isLightBackground = false;
+
+                    // Theme background rendering & contrast detection
+                    if (isTransparent)
                     {
-                        // 100% Transparent theme: taskbar shows directly through
+                        // 100% Transparent theme: auto-detect whether background behind widget is light or dark
+                        isLightBackground = DetectIsLightBackground(screenDc, tbRect);
                     }
                     else if (_settings.Theme == AppTheme.Light)
                     {
                         // Light theme: crisp light pill
+                        isLightBackground = true;
                         Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
                         using (GraphicsPath path = CreateRoundedRectangle(rect, 5))
                         {
@@ -394,18 +401,18 @@ namespace NetTrafficMon
                             {
                                 g.FillPath(bgBrush, path);
                             }
-                            using (Pen borderPen = new Pen(Color.FromArgb(alphaByte, 205, 210, 215), 1.0f))
+                            using (Pen borderPen = new Pen(Color.FromArgb(alphaByte, 195, 200, 208), 1.0f))
                             {
                                 g.DrawPath(borderPen, path);
                             }
                         }
-                        textColor = Color.FromArgb(25, 25, 28);
                     }
                     else
                     {
                         // Dark theme: sleek dark pill, ZERO white lines or white corners
                         Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
                         Color userBg = FormatHelper.ColorFromHex(_settings.BackgroundColor, Color.FromArgb(26, 26, 30));
+                        isLightBackground = FormatHelper.GetLuminance(userBg) >= 135.0;
                         using (GraphicsPath path = CreateRoundedRectangle(rect, 5))
                         {
                             using (Brush bgBrush = new SolidBrush(Color.FromArgb(alphaByte, userBg.R, userBg.G, userBg.B)))
@@ -419,11 +426,13 @@ namespace NetTrafficMon
                         }
                     }
 
+                    // Adapt text, arrow, and graph colors automatically for light vs dark background
+                    Color upColor = FormatHelper.AdaptAccentColor(rawUpColor, isLightBackground);
+                    Color downColor = FormatHelper.AdaptAccentColor(rawDownColor, isLightBackground);
+                    Color textColor = FormatHelper.AdaptTextColor(rawTextColor, isLightBackground);
+
                     string upStr = FormatHelper.FormatSpeed(_engine.CurrentUploadSpeed, _settings.Unit, _settings.DecimalPlaces);
                     string downStr = FormatHelper.FormatSpeed(_engine.CurrentDownloadSpeed, _settings.Unit, _settings.DecimalPlaces);
-                    bool isTransparent = (_settings.Theme == AppTheme.Transparent);
-
-                    Rectangle tbRect = GetTaskbarRectangle();
                     bool isSmall = _settings.AutoSmallTaskbar && IsSmallTaskbar(tbRect);
 
                     if (isSmall)
@@ -431,11 +440,11 @@ namespace NetTrafficMon
                         // Small taskbar: render horizontally
                         if (_settings.Mode == DisplayMode.WithMiniGraph)
                         {
-                            DrawHorizontalWithMiniGraph(g, upStr, downStr, upColor, downColor, textColor, isTransparent);
+                            DrawHorizontalWithMiniGraph(g, upStr, downStr, upColor, downColor, textColor, isTransparent, isLightBackground);
                         }
                         else
                         {
-                            DrawSingleLine(g, upStr, downStr, upColor, downColor, textColor, isTransparent);
+                            DrawSingleLine(g, upStr, downStr, upColor, downColor, textColor, isTransparent, isLightBackground);
                         }
                     }
                     else
@@ -443,15 +452,15 @@ namespace NetTrafficMon
                         // Normal taskbar
                         if (_settings.Mode == DisplayMode.SingleLine)
                         {
-                            DrawSingleLine(g, upStr, downStr, upColor, downColor, textColor, isTransparent);
+                            DrawSingleLine(g, upStr, downStr, upColor, downColor, textColor, isTransparent, isLightBackground);
                         }
                         else if (_settings.Mode == DisplayMode.WithMiniGraph)
                         {
-                            DrawWithMiniGraph(g, upStr, downStr, upColor, downColor, textColor, isTransparent);
+                            DrawWithMiniGraph(g, upStr, downStr, upColor, downColor, textColor, isTransparent, isLightBackground);
                         }
                         else
                         {
-                            DrawCompactTwoLine(g, upStr, downStr, upColor, downColor, textColor, isTransparent);
+                            DrawCompactTwoLine(g, upStr, downStr, upColor, downColor, textColor, isTransparent, isLightBackground);
                         }
                     }
                 }
@@ -487,15 +496,88 @@ namespace NetTrafficMon
             }
         }
 
-        private void DrawCompactTwoLine(Graphics g, string upStr, string downStr, Color upColor, Color downColor, Color textColor, bool isTransparent)
+        private bool DetectIsLightBackground(IntPtr screenDc, Rectangle tbRect)
+        {
+            var luminances = new List<double>();
+            try
+            {
+                Rectangle widgetBounds = Bounds;
+                Screen scr = Screen.FromPoint(new Point(Left + Width / 2, Top + Height / 2));
+                bool onTaskbar = widgetBounds.IntersectsWith(tbRect);
+                Rectangle clampRect = onTaskbar ? tbRect : scr.Bounds;
+
+                var samplePoints = new List<Point>
+                {
+                    new Point(Left - 4, Top + Height / 2),
+                    new Point(Right + 4, Top + Height / 2),
+                    new Point(Left - 4, Top + 2),
+                    new Point(Right + 4, Top + 2),
+                    new Point(Left - 4, Bottom - 3),
+                    new Point(Right + 4, Bottom - 3),
+                    new Point(Left + 12, Top - 2),
+                    new Point(Left + Width / 2, Top - 2),
+                    new Point(Right - 12, Top - 2),
+                    new Point(Left + 12, Bottom + 2),
+                    new Point(Right - 12, Bottom + 2)
+                };
+
+                foreach (Point pt in samplePoints)
+                {
+                    if (!clampRect.Contains(pt)) continue;
+                    if (widgetBounds.Contains(pt)) continue;
+
+                    uint pixel = NativeMethods.GetPixel(screenDc, pt.X, pt.Y);
+                    if (pixel == 0xFFFFFFFF) continue; // CLR_INVALID
+
+                    int r = (int)(pixel & 0xFF);
+                    int g = (int)((pixel >> 8) & 0xFF);
+                    int b = (int)((pixel >> 16) & 0xFF);
+                    double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                    luminances.Add(lum);
+                }
+            }
+            catch { }
+
+            if (luminances.Count > 0)
+            {
+                luminances.Sort();
+                double medianLum = luminances[luminances.Count / 2];
+                return medianLum >= 135.0;
+            }
+
+            return IsSystemUsingLightTheme();
+        }
+
+        private static bool IsSystemUsingLightTheme()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false))
+                {
+                    if (key != null)
+                    {
+                        object val = key.GetValue("SystemUsesLightTheme");
+                        if (val != null)
+                        {
+                            return Convert.ToInt32(val) == 1;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private void DrawCompactTwoLine(Graphics g, string upStr, string downStr, Color upColor, Color downColor, Color textColor, bool isTransparent, bool isLightBackground)
         {
             int startX = 6;
             int row1Y = 3;
             int row2Y = 19;
 
-            if (isTransparent)
+            // Only draw dark shadow on transparent + dark background; on light background crisp dark text is much sharper without dark shadow
+            if (isTransparent && !isLightBackground)
             {
-                using (Brush shadowBrush = new SolidBrush(Color.FromArgb(160, 0, 0, 0)))
+                using (Brush shadowBrush = new SolidBrush(Color.FromArgb(145, 0, 0, 0)))
                 {
                     g.DrawString("▲", _fontArrow, shadowBrush, startX + 1, row1Y + 1);
                     g.DrawString(upStr, _fontSpeed, shadowBrush, startX + 14, row1Y + 1);
@@ -525,13 +607,13 @@ namespace NetTrafficMon
             }
         }
 
-        private void DrawSingleLine(Graphics g, string upStr, string downStr, Color upColor, Color downColor, Color textColor, bool isTransparent)
+        private void DrawSingleLine(Graphics g, string upStr, string downStr, Color upColor, Color downColor, Color textColor, bool isTransparent, bool isLightBackground)
         {
             int y = (Height - 16) / 2;
 
-            if (isTransparent)
+            if (isTransparent && !isLightBackground)
             {
-                using (Brush shadowBrush = new SolidBrush(Color.FromArgb(160, 0, 0, 0)))
+                using (Brush shadowBrush = new SolidBrush(Color.FromArgb(145, 0, 0, 0)))
                 {
                     g.DrawString("▲", _fontArrow, shadowBrush, 7, y + 1);
                     g.DrawString(upStr, _fontSpeed, shadowBrush, 21, y + 1);
@@ -565,27 +647,27 @@ namespace NetTrafficMon
             }
         }
 
-        private void DrawWithMiniGraph(Graphics g, string upStr, string downStr, Color upColor, Color downColor, Color textColor, bool isTransparent)
+        private void DrawWithMiniGraph(Graphics g, string upStr, string downStr, Color upColor, Color downColor, Color textColor, bool isTransparent, bool isLightBackground)
         {
             // Draw 2 lines of speed numbers
-            DrawCompactTwoLine(g, upStr, downStr, upColor, downColor, textColor, isTransparent);
+            DrawCompactTwoLine(g, upStr, downStr, upColor, downColor, textColor, isTransparent, isLightBackground);
 
-            // Position graph close ("mepet") right after speed numbers (at x = 84 instead of 119!)
+            // Position graph close ("mepet") right after speed numbers (at x = 84)
             int graphX = 84;
             int graphY = 5;
             int graphW = Math.Max(40, Width - graphX - 6); // 65px wide!
             int graphH = Height - 10;
 
-            DrawGraphCanvas(g, graphX, graphY, graphW, graphH, upColor, downColor, isTransparent);
+            DrawGraphCanvas(g, graphX, graphY, graphW, graphH, upColor, downColor, isTransparent, isLightBackground);
         }
 
-        private void DrawHorizontalWithMiniGraph(Graphics g, string upStr, string downStr, Color upColor, Color downColor, Color textColor, bool isTransparent)
+        private void DrawHorizontalWithMiniGraph(Graphics g, string upStr, string downStr, Color upColor, Color downColor, Color textColor, bool isTransparent, bool isLightBackground)
         {
             int y = (Height - 16) / 2;
 
-            if (isTransparent)
+            if (isTransparent && !isLightBackground)
             {
-                using (Brush shadowBrush = new SolidBrush(Color.FromArgb(160, 0, 0, 0)))
+                using (Brush shadowBrush = new SolidBrush(Color.FromArgb(145, 0, 0, 0)))
                 {
                     g.DrawString("▲", _fontArrow, shadowBrush, 7, y + 1);
                     g.DrawString(upStr, _fontSpeed, shadowBrush, 21, y + 1);
@@ -624,28 +706,39 @@ namespace NetTrafficMon
             int graphW = Math.Max(40, Width - graphX - 6);
             int graphH = Height - 8;
 
-            DrawGraphCanvas(g, graphX, graphY, graphW, graphH, upColor, downColor, isTransparent);
+            DrawGraphCanvas(g, graphX, graphY, graphW, graphH, upColor, downColor, isTransparent, isLightBackground);
         }
 
-        private void DrawGraphCanvas(Graphics g, int graphX, int graphY, int graphW, int graphH, Color upColor, Color downColor, bool isTransparent)
+        private void DrawGraphCanvas(Graphics g, int graphX, int graphY, int graphW, int graphH, Color upColor, Color downColor, bool isTransparent, bool isLightBackground)
         {
             Rectangle graphRect = new Rectangle(graphX, graphY, graphW, graphH);
 
-            if (!isTransparent)
+            if (isLightBackground)
             {
-                using (Brush graphBg = new SolidBrush(Color.FromArgb(60, 0, 0, 0)))
+                // Light background: subtle cool-gray tint & crisp dark-slate border
+                int bgAlpha = isTransparent ? 14 : 24;
+                int borderAlpha = isTransparent ? 85 : 105;
+                using (Brush graphBg = new SolidBrush(Color.FromArgb(bgAlpha, 0, 0, 0)))
                 {
                     g.FillRectangle(graphBg, graphRect);
                 }
-                using (Pen graphBorder = new Pen(Color.FromArgb(50, 60, 60, 68), 1.0f))
+                using (Pen graphBorder = new Pen(Color.FromArgb(borderAlpha, 45, 55, 70), 1.0f))
                 {
                     g.DrawRectangle(graphBorder, graphRect);
                 }
             }
             else
             {
-                // In transparent mode, subtle outline without solid gray block
-                using (Pen graphBorder = new Pen(Color.FromArgb(70, 75, 75, 85), 1.0f))
+                // Dark background: dark translucent well & subtle border
+                int bgAlpha = isTransparent ? 30 : 65;
+                using (Brush graphBg = new SolidBrush(Color.FromArgb(bgAlpha, 0, 0, 0)))
+                {
+                    g.FillRectangle(graphBg, graphRect);
+                }
+                Color borderCol = isTransparent
+                    ? Color.FromArgb(65, 195, 205, 220)
+                    : Color.FromArgb(80, 70, 75, 85);
+                using (Pen graphBorder = new Pen(borderCol, 1.0f))
                 {
                     g.DrawRectangle(graphBorder, graphRect);
                 }
@@ -681,11 +774,39 @@ namespace NetTrafficMon
                 upPoints[i] = new PointF(px, Math.Max(graphY + 1, Math.Min(graphY + graphH - 1, pyUp)));
             }
 
-            using (Pen downPen = new Pen(Color.FromArgb(220, downColor), 1.2f))
+            // Subtle area fill under curves for better visibility on any background
+            int fillAlpha = isLightBackground ? 42 : 35;
+            float baseLineY = graphY + graphH - 1;
+            using (var dlFillPath = new GraphicsPath())
+            {
+                dlFillPath.AddLine(downPoints[0].X, baseLineY, downPoints[0].X, downPoints[0].Y);
+                for (int i = 1; i < count; i++) dlFillPath.AddLine(downPoints[i - 1], downPoints[i]);
+                dlFillPath.AddLine(downPoints[count - 1].X, downPoints[count - 1].Y, downPoints[count - 1].X, baseLineY);
+                dlFillPath.CloseFigure();
+                using (Brush fillBrush = new SolidBrush(Color.FromArgb(fillAlpha, downColor)))
+                {
+                    g.FillPath(fillBrush, dlFillPath);
+                }
+            }
+
+            using (var upFillPath = new GraphicsPath())
+            {
+                upFillPath.AddLine(upPoints[0].X, baseLineY, upPoints[0].X, upPoints[0].Y);
+                for (int i = 1; i < count; i++) upFillPath.AddLine(upPoints[i - 1], upPoints[i]);
+                upFillPath.AddLine(upPoints[count - 1].X, upPoints[count - 1].Y, upPoints[count - 1].X, baseLineY);
+                upFillPath.CloseFigure();
+                using (Brush fillBrush = new SolidBrush(Color.FromArgb(fillAlpha, upColor)))
+                {
+                    g.FillPath(fillBrush, upFillPath);
+                }
+            }
+
+            float lineWidth = isLightBackground ? 1.4f : 1.3f;
+            using (Pen downPen = new Pen(Color.FromArgb(235, downColor), lineWidth))
             {
                 g.DrawLines(downPen, downPoints);
             }
-            using (Pen upPen = new Pen(Color.FromArgb(220, upColor), 1.2f))
+            using (Pen upPen = new Pen(Color.FromArgb(235, upColor), lineWidth))
             {
                 g.DrawLines(upPen, upPoints);
             }
