@@ -26,6 +26,7 @@ namespace NetTrafficMon
 
         private CheckBox _chkDockTaskbar;
         private CheckBox _chkAutoSmallTaskbar;
+        private CheckBox _chkHideInFullscreen;
         private CheckBox _chkLockPosition;
         private CheckBox _chkStartup;
 
@@ -143,7 +144,7 @@ namespace NetTrafficMon
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 2,
-                RowCount = 8,
+                RowCount = 9,
                 Padding = new Padding(12)
             };
             p.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
@@ -210,6 +211,17 @@ namespace NetTrafficMon
             };
             p.SetColumnSpan(_chkAutoSmallTaskbar, 2);
             p.Controls.Add(_chkAutoSmallTaskbar, 0, r++);
+
+            // Hide in Fullscreen / Hidden Taskbar
+            _chkHideInFullscreen = new CheckBox
+            {
+                Text = "Auto-hide when fullscreen app or hidden taskbar",
+                Checked = _settings.HideInFullscreen,
+                AutoSize = true,
+                ForeColor = Color.White
+            };
+            p.SetColumnSpan(_chkHideInFullscreen, 2);
+            p.Controls.Add(_chkHideInFullscreen, 0, r++);
 
             // Lock Position
             _chkLockPosition = new CheckBox
@@ -340,6 +352,7 @@ namespace NetTrafficMon
             _settings.DecimalPlaces = (int)_numDecimals.Value;
             _settings.DockToTaskbar = _chkDockTaskbar.Checked;
             _settings.AutoSmallTaskbar = _chkAutoSmallTaskbar.Checked;
+            _settings.HideInFullscreen = _chkHideInFullscreen.Checked;
             _settings.LockPosition = _chkLockPosition.Checked;
 
             _settings.Mode = (DisplayMode)_cmbDisplayMode.SelectedIndex;
@@ -379,6 +392,7 @@ namespace NetTrafficMon
                 _numDecimals.Value = def.DecimalPlaces;
                 _chkDockTaskbar.Checked = def.DockToTaskbar;
                 _chkAutoSmallTaskbar.Checked = def.AutoSmallTaskbar;
+                _chkHideInFullscreen.Checked = def.HideInFullscreen;
                 _chkLockPosition.Checked = def.LockPosition;
                 _cmbDisplayMode.SelectedIndex = (int)def.Mode;
                 _cmbTheme.SelectedIndex = (int)def.Theme;

@@ -51,7 +51,7 @@ namespace NetTrafficMon
                     }
                     else
                     {
-                        _widget.Show();
+                        _widget.UpdateVisibilityState();
                     }
                 }
             };
@@ -134,6 +134,17 @@ namespace NetTrafficMon
             })
             { Checked = _settings.AutoSmallTaskbar };
             _contextMenu.Items.Add(autoSmallItem);
+
+            // Hide in Fullscreen / Hidden Taskbar
+            var hideFullscreenItem = new ToolStripMenuItem("Hide When Fullscreen / Taskbar Hidden", null, (s, e) =>
+            {
+                _settings.HideInFullscreen = !_settings.HideInFullscreen;
+                _settings.Save();
+                _widget.UpdateVisibilityState();
+                InitializeContextMenu();
+            })
+            { Checked = _settings.HideInFullscreen };
+            _contextMenu.Items.Add(hideFullscreenItem);
 
             // Lock Position
             var lockItem = new ToolStripMenuItem("Lock Position", null, (s, e) =>
@@ -254,6 +265,7 @@ namespace NetTrafficMon
             using (var sf = new SettingsForm(_engine, _settings, () =>
             {
                 _widget.ApplyThemeAndLayout();
+                _widget.UpdateVisibilityState();
                 InitializeContextMenu();
             }))
             {

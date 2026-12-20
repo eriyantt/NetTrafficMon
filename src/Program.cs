@@ -45,6 +45,7 @@ namespace NetTrafficMon
 
                 engine.Start();
                 widget.Show();
+                widget.UpdateVisibilityState();
 
                 Application.ApplicationExit += (s, e) =>
                 {

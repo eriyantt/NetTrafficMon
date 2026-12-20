@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -23,6 +24,7 @@ namespace NetTrafficMon
 
         private Rectangle _lastTbRect;
         private int _checkTbCounter = 0;
+        private readonly Timer _visibilityTimer;
 
         public TaskbarWidget(TrafficEngine engine, AppSettings settings)
         {
@@ -51,6 +53,16 @@ namespace NetTrafficMon
             LocationChanged += OnWidgetLocationChanged;
 
             _engine.TrafficUpdated += OnTrafficUpdated;
+
+            _visibilityTimer = new Timer();
+            _visibilityTimer.Interval = 350;
+            _visibilityTimer.Tick += (s, e) => UpdateVisibilityState();
+            _visibilityTimer.Start();
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
         }
 
         protected override CreateParams CreateParams
@@ -258,6 +270,9 @@ namespace NetTrafficMon
         {
             if (IsDisposed || !IsHandleCreated) return;
 
+            UpdateVisibilityState();
+            if (!Visible) return;
+
             // Check if taskbar dimensions changed (e.g. user toggled small taskbar icons)
             _checkTbCounter++;
             if (_checkTbCounter >= 2)
@@ -296,6 +311,192 @@ namespace NetTrafficMon
                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
 
             RenderLayeredWindow();
+        }
+
+        public void UpdateVisibilityState()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+
+            if (!_settings.HideInFullscreen)
+            {
+                if (!Visible)
+                {
+                    ShowWidgetWithoutActivation();
+                    RenderLayeredWindow();
+                }
+                return;
+            }
+
+            bool shouldShow = IsTaskbarVisibleAndUnoccluded();
+            if (shouldShow && !Visible)
+            {
+                ShowWidgetWithoutActivation();
+                RenderLayeredWindow();
+            }
+            else if (!shouldShow && Visible)
+            {
+                Visible = false;
+            }
+        }
+
+        private void ShowWidgetWithoutActivation()
+        {
+            Visible = true;
+            NativeMethods.SetWindowPos(
+                Handle,
+                NativeMethods.HWND_TOPMOST,
+                0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+        }
+
+        private bool IsTaskbarVisibleAndUnoccluded()
+        {
+            // Keep visible while user is interacting with the widget's context menu
+            if (_contextMenu != null && _contextMenu.Visible)
+            {
+                return true;
+            }
+
+            try
+            {
+                Screen scr = Screen.FromPoint(new Point(Left + Width / 2, Top + Height / 2));
+                Rectangle scrBounds = scr.Bounds;
+
+                IntPtr targetTray = NativeMethods.FindWindow("Shell_TrayWnd", null);
+                if (!scr.Primary)
+                {
+                    IntPtr prev = IntPtr.Zero;
+                    while (true)
+                    {
+                        IntPtr h = NativeMethods.FindWindowEx(IntPtr.Zero, prev, "Shell_SecondaryTrayWnd", null);
+                        if (h == IntPtr.Zero) break;
+                        NativeMethods.RECT sr;
+                        if (NativeMethods.GetWindowRect(h, out sr))
+                        {
+                            Rectangle r = Rectangle.FromLTRB(sr.Left, sr.Top, sr.Right, sr.Bottom);
+                            if (r.IntersectsWith(scrBounds))
+                            {
+                                targetTray = h;
+                                break;
+                            }
+                        }
+                        prev = h;
+                    }
+                }
+
+                Rectangle visibleTray = Rectangle.Empty;
+                if (targetTray != IntPtr.Zero)
+                {
+                    if (!NativeMethods.IsWindowVisible(targetTray))
+                    {
+                        return false;
+                    }
+
+                    NativeMethods.RECT trayRect;
+                    if (NativeMethods.GetWindowRect(targetTray, out trayRect) && trayRect.Width > 0 && trayRect.Height > 0)
+                    {
+                        Rectangle traySysRect = Rectangle.FromLTRB(trayRect.Left, trayRect.Top, trayRect.Right, trayRect.Bottom);
+                        visibleTray = Rectangle.Intersect(scrBounds, traySysRect);
+                        if (visibleTray.Width <= 6 || visibleTray.Height <= 6)
+                        {
+                            // Taskbar is auto-hidden off-screen
+                            return false;
+                        }
+                    }
+                }
+
+                // Detect exclusive D3D fullscreen games or Windows Presentation Mode
+                int quns;
+                if (NativeMethods.SHQueryUserNotificationState(out quns) == 0)
+                {
+                    if (quns == 3 || quns == 4)
+                    {
+                        return false;
+                    }
+                }
+
+                // Check if foreground window is fullscreen on this monitor
+                IntPtr fgHwnd = NativeMethods.GetForegroundWindow();
+                if (IsFullscreenCoveringScreen(fgHwnd, scrBounds, visibleTray, targetTray))
+                {
+                    return false;
+                }
+
+                // Check Z-order: any visible, non-cloaked window ABOVE the taskbar covering this monitor
+                if (targetTray != IntPtr.Zero)
+                {
+                    IntPtr cur = targetTray;
+                    int steps = 0;
+                    while (cur != IntPtr.Zero && steps < 40)
+                    {
+                        cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDPREV);
+                        if (cur == IntPtr.Zero) break;
+                        steps++;
+
+                        if (IsFullscreenCoveringScreen(cur, scrBounds, visibleTray, targetTray))
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return true;
+        }
+
+        private bool IsFullscreenCoveringScreen(IntPtr hwnd, Rectangle scrBounds, Rectangle visibleTray, IntPtr trayHwnd)
+        {
+            if (hwnd == IntPtr.Zero || hwnd == Handle || hwnd == trayHwnd) return false;
+            if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd)) return false;
+
+            int cloaked = 0;
+            if (NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0)
+            {
+                return false;
+            }
+
+            StringBuilder sb = new StringBuilder(128);
+            NativeMethods.GetClassName(hwnd, sb, sb.Capacity);
+            string cls = sb.ToString();
+            if (cls == "Progman" ||
+                cls == "WorkerW" ||
+                cls == "Shell_TrayWnd" ||
+                cls == "Shell_SecondaryTrayWnd" ||
+                cls == "NotifyIconOverflowWindow" ||
+                cls == "TaskListThumbnailWnd" ||
+                cls == "ForegroundStaging")
+            {
+                return false;
+            }
+
+            NativeMethods.RECT r;
+            if (!NativeMethods.GetWindowRect(hwnd, out r) || r.Width <= 0 || r.Height <= 0)
+            {
+                return false;
+            }
+
+            // Fullscreen window covering the entire monitor
+            if (r.Left <= scrBounds.Left + 2 &&
+                r.Top <= scrBounds.Top + 2 &&
+                r.Right >= scrBounds.Right - 2 &&
+                r.Bottom >= scrBounds.Bottom - 2)
+            {
+                return true;
+            }
+
+            // Window above taskbar in Z-order that occludes the taskbar area & covers most of screen
+            Rectangle winRect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            if (!visibleTray.IsEmpty && winRect.Width >= scrBounds.Width * 0.8 && winRect.Height >= scrBounds.Height * 0.8)
+            {
+                Rectangle trayCover = Rectangle.Intersect(winRect, visibleTray);
+                if (trayCover.Width >= visibleTray.Width * 0.8 && trayCover.Height >= visibleTray.Height * 0.8)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void OnWidgetLocationChanged(object sender, EventArgs e)
@@ -833,6 +1034,11 @@ namespace NetTrafficMon
         {
             if (disposing)
             {
+                if (_visibilityTimer != null)
+                {
+                    _visibilityTimer.Stop();
+                    _visibilityTimer.Dispose();
+                }
                 if (_fontArrow != null) _fontArrow.Dispose();
                 if (_fontSpeed != null) _fontSpeed.Dispose();
                 if (_toolTip != null) _toolTip.Dispose();

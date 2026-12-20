@@ -25,6 +25,7 @@ namespace NetTrafficMon
         public int DecimalPlaces { get; set; }
         public bool ShowUnit { get; set; }
         public bool AutoSmallTaskbar { get; set; }
+        public bool HideInFullscreen { get; set; }
 
         public AppSettings()
         {
@@ -46,6 +47,7 @@ namespace NetTrafficMon
             DecimalPlaces = 1;
             ShowUnit = true;
             AutoSmallTaskbar = true;
+            HideInFullscreen = true;
         }
 
         private static string GetConfigPath()
